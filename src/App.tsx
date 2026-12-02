@@ -103,13 +103,13 @@ export default function App() {
         /* private mode */
       }
     }
-    const visit = { runs: 0, line: 0, gone: 0, flips: 0, resets: 0, cartTaps: 0, lineStops: 0 }
+    const visit = { runs: 0, line: 0, gone: 0, flips: 0, resets: 0, lineStops: 0 }
     /** the card's numbers: times over the line, falls, the longest run that stayed on the desk (all on this device) */
     const data = () => ({ l: s.line, f: s.gone, b: s.best })
-    const peak = (first: boolean) => {
+    const peak = (first: boolean, quiet = false) => {
       if (SHOT || !api.current) return
       const p = { snap: api.current.snapshot(), data: data() }
-      if (first) sharePeak('hop', p)
+      if (first) sharePeak('hop', p, quiet)
       else peakEvery('hop', visit.runs, p)
     }
 
@@ -160,7 +160,8 @@ export default function App() {
       // peaks: the first stop on the line, the first flip, each fall; otherwise every so often
       if (r.end === End.Line && ++visit.lineStops === 1) peak(true)
       else if (r.end === End.Flip && ++visit.flips === 1) peak(true)
-      else if (r.end === End.Fell) peak(true)
+      // the second fall offers void at the edge: its card is refreshed without a slip, which would block the bubble
+      else if (r.end === End.Fell) peak(true, visit.gone === 2)
       else peak(false)
     }
 
@@ -249,9 +250,8 @@ export default function App() {
           oneLine('hop_g12')
           if (!SHOT) track('carving')
         } else {
-          // the cartridge slides out 4 px and back; from the second tap it can offer blow
-          visit.cartTaps++
-          if (visit.cartTaps >= 2 && !SHOT) offer('hop', 'cart', () => api.current?.cartAt() ?? null)
+          // the cartridge slides out 4 px and back; portals.ts counts the taps and offers blow from the second
+          if (!SHOT) offer('hop', 'cart', () => api.current?.cartAt() ?? null)
         }
       },
     })
