@@ -4,7 +4,8 @@
 //
 // Two canvases: the desk (drawn once per resize) and the live layer (the eraser, the frog, its shadow and its key),
 // redrawn only while something moves. A `?shot=` still is the real model at a scripted time, not a hand-placed frog.
-import { End, ERASER, KICK, MIN_RUN, type Run, SLIP, START, Winder, keyLag, planRun, tremble } from './model'
+import { End, ERASER, KICK, MIN_RUN, OVERWOUND, type Run, SLIP, START, Winder, keyLag, planRun, tremble } from './model'
+import { sound } from './sound'
 import { FROG, type Spr, bakeBackLegs, bakeBelly, bakeEraser, bakeFrog, bakeKey, bakeShadow } from './art'
 import { CART, CARVING, cartridgeCorner, drawDesk } from './scene'
 
@@ -17,6 +18,12 @@ const KEY_Y = 13
 /** the model's point is the frog's head (between the eyes' fronts): the body is drawn this far behind it, so a run
  *  that stops 23 px short of the edge shows the gap, and one on the line has its head on the chalk */
 const ANCHOR = 22
+/** the folded frog reaches this far below its model point (anchor plus the back feet) */
+const FEET = ANCHOR + 34
+/** the Share / More pills' top edge, CSS px above the bottom of the screen */
+const PILLS_CSS = 55
+/** the card's picture keeps a little of the floor past the far edge */
+const EDGE_TOP = 96
 /** the frog is drawn up to this much larger at the top of a hop */
 const LIFT = 0.18
 /** how far the shadow separates (down and right) at the top of a hop */
@@ -62,6 +69,9 @@ export interface GameApi {
   eraserStanding(): boolean
   frogAt(): readonly [number, number]
   snapshot(): HTMLCanvasElement
+  /** portal anchors, CSS px: where the frog went over the far edge; the cartridge corner */
+  fallAt(): readonly [number, number]
+  cartAt(): readonly [number, number]
   dispose(): void
 }
 
@@ -72,6 +82,9 @@ interface Layout {
   dpr: number
   /** desk px from the left of the screen to the desk's x = 0 */
   ox: number
+  /** desk px from the top of the screen to the desk's y = 0 (negative: the desk is lifted so the frog's back feet
+   *  clear the Share and More pills by 12 px; the model does not move, only the picture) */
+  oy: number
   RW: number
   RH: number
   /** a desktop: the desk is a column with the floor either side */
@@ -84,7 +97,12 @@ function layoutFor(W: number, H: number): Layout {
   const k = Math.min(W / 390, H / 844)
   const RW = W / k
   const RH = H / k
-  return { W, H, k, dpr, ox: (RW - 390) / 2, RW, RH, column: RW > 520 }
+  const column = RW > 520
+  // the pills' top edge is 55 CSS px above the bottom; the folded frog's back feet reach 56 desk px below START.y
+  const oy = column ? 0 : Math.max(-40, Math.min(0, (H - PILLS_CSS) / k - 12 - (START.y + FEET)))
+  // the og card puts its title panel on the left: the desk moves right of it
+  const ox = (RW - 390) / 2 + (SHOT === 'og' ? RW * 0.2 : 0)
+  return { W, H, k, dpr, ox, oy, RW, RH, column }
 }
 
 /** where the frog is and how it is drawn, at a moment of a run */
@@ -239,7 +257,14 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
   let eraserLie: { x: number; y: number; a: number } | null = eraserUp ? null : { x: ERASER.x + 1.2, y: ERASER.y - 30, a: 3 * D }
   /** the frog's resting place (after a run it stays where it stopped) */
   let rest: { x: number; y: number; h: number; back: number; gone: boolean } = { x: START.x, y: START.y, h: 0, back: 0, gone: false }
-  let run: { r: Run; t0: number; keyAt0: number; landed: number; flipped: boolean; fell: boolean } | null = null
+  let run: { r: Run; t0: number; keyAt0: number; landed: number; flipped: boolean; fell: boolean; snapped: boolean } | null = null
+  /** take the card's picture after this frame is drawn */
+  let snapNext = false
+  let lastSnap: HTMLCanvasElement | null = null
+  /** where the last fall went over the edge (desk x), and when (a press is ignored for 1.3 s after it) */
+  let fellX = START.x
+  let goneAt = -1e9
+  let backSeen = 0
   let slide: { from: { x: number; y: number; h: number }; at: number } | null = null
   let slip: { at: number; from: number } | null = null
   let twitch: { at: number } | null = null
@@ -271,14 +296,12 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
   }
   function setT(g: CanvasRenderingContext2D) {
     const s = L.dpr * L.k
-    g.setTransform(s, 0, 0, s, L.ox * s, 0)
+    g.setTransform(s, 0, 0, s, L.ox * s, L.oy * s)
   }
   function drawDeskLayer() {
     const g = desk.g
     setT(g)
-    drawDesk(g, -L.ox, L.RW - L.ox, L.RH, L.column)
-    // the cartridge, when it has been nudged
-    if (cartOut) cartridgeCorner(g, 0)
+    drawDesk(g, -L.ox, L.RW - L.ox, L.RH - L.oy, L.column)
   }
   function resize() {
     L = layoutFor(innerWidth, innerHeight)
@@ -421,6 +444,10 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
     const t0 = performance.now()
     step()
     draw()
+    if (snapNext) {
+      snapNext = false
+      lastSnap = crop()
+    }
     frameMs.push(performance.now() - t0)
     if (frameMs.length > 600) frameMs.shift()
     if (busy() && shotT === null) raf = requestAnimationFrame(tick)
@@ -449,15 +476,30 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
       at += hp.air
       if (t >= at && run.landed < hp.k) {
         run.landed = hp.k
-        if (!(r.end === End.Fell && hp.k === r.fellOn)) hooks.onLand?.(r, hp.k)
+        const fell = r.end === End.Fell && hp.k === r.fellOn
+        if (!fell) {
+          sound.land()
+          hooks.onLand?.(r, hp.k)
+        }
         if (r.end === End.Flip && hp.k === r.flipOn && !run.flipped) {
           run.flipped = true
           eraserUp = false
           eraserLie = r.eraserLies
+          sound.eraser()
           hooks.onFlip?.(r)
         }
       }
       at += hp.ground
+    }
+    // the motor between hops, slowing over the last three; on its back, faster, until the kicks run out
+    const left = r.hops.length - run.landed
+    if (run.flipped) sound.whirr(t < runLength(r) ? 1.6 : 0)
+    else if (run.fell || run.landed >= r.hops.length) sound.whirr(0)
+    else sound.whirr(left > 3 ? 1 : 0.4 + 0.2 * (left - 1))
+    // the card's picture: the top of the last hop (for a fall, the hop before the edge)
+    if (!run.snapped && t >= topOfHop(r, snapHop(r))) {
+      run.snapped = true
+      snapNext = true
     }
     if (r.end === End.Fell && !run.fell) {
       const hp = r.hops[r.fellOn - 1]
@@ -468,10 +510,32 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
       }
       if (t > start + crossTime(hp)) {
         run.fell = true
+        fellX = hp.x0 + (hp.x1 - hp.x0) * ((hp.y0 - 120) / (hp.y0 - hp.y1))
+        goneAt = now
+        // half a second of nothing, then the clatter from off screen, and the desk shakes 2 px
+        sound.fall()
+        window.setTimeout(shake, 500)
         hooks.onFall?.(r)
       }
     }
     if (t >= runLength(r) + 0.05) finishRun()
+  }
+
+  function snapHop(r: Run) {
+    if (r.end === End.Fell) return Math.max(1, r.fellOn - 1)
+    return r.hops.length
+  }
+  function shake() {
+    if (REDUCED || SHOT) return
+    const t0 = performance.now()
+    const f = () => {
+      const u = (performance.now() - t0) / 220
+      const off = u < 1 ? `translate(${Math.round(Math.sin(u * 40) * 2 * (1 - u))}px, ${Math.round(Math.cos(u * 33) * 1.5 * (1 - u))}px)` : ''
+      desk.c.style.transform = off
+      live.c.style.transform = off
+      if (u < 1) requestAnimationFrame(f)
+    }
+    requestAnimationFrame(f)
   }
 
   function finishRun() {
@@ -481,6 +545,7 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
     rest = { x: p.x, y: p.y, h: p.h, back: p.back, gone: r.end === End.Fell }
     keyNow = p.key
     run = null
+    sound.whirr(0)
     hooks.onRunEnd?.(r)
   }
 
@@ -496,25 +561,32 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
     }
     const r = planRun(c, eraserUp)
     if (!r) return
-    run = { r, t0: now, keyAt0: keyNow, landed: 0, flipped: false, fell: false }
+    run = { r, t0: now, keyAt0: keyNow, landed: 0, flipped: false, fell: false, snapped: false }
     hooks.onRun?.(r)
     wake()
   }
 
   // ---------------------------------------------------------------- input
-  const toDesk = (e: PointerEvent) => [e.clientX / L.k - L.ox, e.clientY / L.k] as const
+  const toDesk = (e: PointerEvent) => [e.clientX / L.k - L.ox, e.clientY / L.k - L.oy] as const
+  /** a desk point on screen, CSS px */
+  const toScreen = (x: number, y: number) => [(x + L.ox) * L.k, (y + L.oy) * L.k] as const
   const angle = (x: number, y: number) => Math.atan2(y - START.y - ANCHOR, x - START.x)
   const onDown = (e: PointerEvent) => {
     if (e.button > 0) return
+    sound.unlock()
     if (first) {
       first = false
       hooks.onFirst?.()
     }
     now = performance.now()
     const [x, y] = toDesk(e)
+    // the frog is in the teacher's drawer: it comes back at least 0.8 s after the clatter
+    if (rest.gone && now - goneAt < 1300) return
     live.c.setPointerCapture?.(e.pointerId)
+    backSeen = 0
     if (run) {
       // a press during a run picks the frog up: back at the start
+      sound.whirr(0)
       hooks.onPickUp?.(run.landed + 1)
       if (run.flipped) {
         eraserUp = false
@@ -547,12 +619,20 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
     const add = winder.move(angle(x, y))
     const c = winder.clicks
     keyNow = keyRest + winder.deg * D - keyLag(c)
-    for (let i = c - add + 1; i <= c; i++) hooks.onClick?.(i, i >= 73)
-    if (winder.back > 0) hooks.onBack?.(winder.back)
+    for (let i = c - add + 1; i <= c; i++) {
+      sound.click(i, i >= OVERWOUND)
+      hooks.onClick?.(i, i >= OVERWOUND)
+    }
+    if (winder.back > backSeen + 0.5) {
+      backSeen = winder.back
+      sound.freewheel()
+      hooks.onBack?.(winder.back)
+    }
     if (c >= SLIP) {
       // seven turns: the spring slips, the key spins back, one small hop
       held = false
       slip = { at: now, from: keyNow }
+      sound.slip()
       hooks.onSlip?.()
       startRun(SLIP)
       winder.reset()
@@ -603,7 +683,7 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
       eraserUp = standing
       eraserLie = standing ? null : eraserLie
       const r = planRun(c, standing)!
-      run = { r, t0: 0, keyAt0: keyNow, landed: 0, flipped: false, fell: false }
+      run = { r, t0: 0, keyAt0: keyNow, landed: 0, flipped: false, fell: false, snapped: true }
       shotT = t(r)
       if (r.end === End.Flip && shotT >= runLength(r) - r.kicks * KICK - 0.18) {
         eraserUp = false
@@ -646,6 +726,13 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
           return at
         })
         break
+      case 'card':
+        // after a fall: the picture is the top of the hop before the edge
+        runAt(78, false, (r) => topOfHop(r, r.fellOn - 1))
+        break
+      case 'og':
+        runAt(48, true, (r) => topOfHop(r, 5))
+        break
       case 'run':
         // ?t= seconds into the run (for a contact strip of the motion), else after it
         if (qc) runAt(qc, up(true), (r) => (Q.get('t') !== null ? Number(Q.get('t')) : runLength(r) + 0.5))
@@ -662,6 +749,21 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
       now = performance.now()
       startRun(Math.min(SLIP, Math.floor(Number(Q.get('clicks')))))
     }, 400)
+  }
+  /** a 300 desk px square round the frog (where it is drawn now), from both layers */
+  function crop(): HTMLCanvasElement {
+    const p = run ? poseAt(run.r, shotT ?? (now - run.t0) / 1000, run.keyAt0) : restPose()
+    const size = 300
+    const cx = Math.min(390 - size / 2, Math.max(size / 2, p.x))
+    const cy = Math.min(844 - size / 2, Math.max(EDGE_TOP + size / 2, p.y + ANCHOR * Math.cos(p.h)))
+    const s = L.dpr * L.k
+    const c = document.createElement('canvas')
+    c.width = c.height = Math.round(size * s)
+    const g = c.getContext('2d')!
+    const sx = (cx - size / 2 + L.ox) * s
+    const sy = (cy - size / 2 + L.oy) * s
+    for (const l of [desk, live]) g.drawImage(l.c, sx, sy, size * s, size * s, 0, 0, c.width, c.height)
+    return c
   }
   // hooks for the perf script and the stills (no user data)
   ;(window as unknown as { __hop: unknown }).__hop = {
@@ -685,15 +787,10 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
     clicks: () => winder.clicks,
     eraserStanding: () => eraserUp,
     frogAt: () => [rest.x, rest.y] as const,
-    snapshot() {
-      const c = document.createElement('canvas')
-      c.width = desk.c.width
-      c.height = desk.c.height
-      const g = c.getContext('2d')!
-      g.drawImage(desk.c, 0, 0)
-      g.drawImage(live.c, 0, 0)
-      return c
-    },
+    /** the card's picture: the frame at the top of the last run's last hop, else the frog now */
+    snapshot: () => lastSnap ?? crop(),
+    fallAt: () => toScreen(Math.max(40, Math.min(350, fellX)), 132),
+    cartAt: () => toScreen(CART.x, CART.y),
     dispose() {
       cancelAnimationFrame(raf)
       removeEventListener('resize', onResize)

@@ -57,6 +57,21 @@ export function drawDesk(g: G, x0: number, x1: number, y1: number, column: boole
   g.closePath()
   g.fill()
   g.restore()
+  // the window's falloff down the desk: warmer toward the top (nearer the window's height), the near corners in shade
+  const top = g.createLinearGradient(0, EDGE_Y, 0, 844)
+  top.addColorStop(0, 'rgba(255,214,150,0.16)')
+  top.addColorStop(0.42, 'rgba(255,214,150,0.05)')
+  top.addColorStop(0.62, 'rgba(255,214,150,0)')
+  top.addColorStop(1, 'rgba(50,30,8,0.10)')
+  g.fillStyle = top
+  g.fillRect(dx0, EDGE_Y, dx1 - dx0, y1)
+  for (const [cx, cy, r, a] of [[dx0 - 20, 880, 330, 0.2], [dx1 + 20, 880, 330, 0.26], [dx1 + 30, 140, 260, 0.12]] as const) {
+    const v = g.createRadialGradient(cx, cy, 0, cx, cy, r)
+    v.addColorStop(0, `rgba(45,26,6,${a})`)
+    v.addColorStop(1, 'rgba(45,26,6,0)')
+    g.fillStyle = v
+    g.fillRect(dx0, EDGE_Y, dx1 - dx0, y1)
+  }
   wornPatch(g, 195, Math.min(y1, 844) - 34, 170, 70, R)
   wornPatch(g, 300, 170, 110, 46, R)
   grain(g, dx0, dx1, y1, R)
