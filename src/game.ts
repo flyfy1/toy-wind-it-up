@@ -647,7 +647,8 @@ export function startGame(host: HTMLElement, hooks: GameHooks): GameApi {
         })
         break
       case 'run':
-        if (qc) runAt(qc, up(true), (r) => runLength(r) + 0.5)
+        // ?t= seconds into the run (for a contact strip of the motion), else after it
+        if (qc) runAt(qc, up(true), (r) => (Q.get('t') !== null ? Number(Q.get('t')) : runLength(r) + 0.5))
         break
     }
     draw()
