@@ -55,7 +55,9 @@ const crossed = (e: End) => e === End.Over || e === End.Edge || e === End.Flip |
  *  The carved 「早」 ends at desk y = 626 and the loop's top edge is at 695: the hint goes in the gap between them. */
 function hintTopFor(): number {
   const k = Math.min(window.innerWidth / 390, window.innerHeight / 844)
-  return Math.round(650 * k - 40)
+  // on a desktop (the desk as a column) the desk is not lifted
+  const lift = window.innerWidth / k > 520 ? 8 : 40
+  return Math.round(650 * k - lift)
 }
 
 export default function App() {
