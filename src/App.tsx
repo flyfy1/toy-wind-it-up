@@ -51,10 +51,27 @@ const turnsText = (c: number) => (Math.floor(turns(c) * 10) / 10).toFixed(1).rep
 /** the GA `end` of a run: 0 own side, 1 on the line, 2 over, 3 flipped, 4 at the edge, 5 fell, 6 slipped */
 const crossed = (e: End) => e === End.Over || e === End.Edge || e === End.Flip || e === End.Fell
 
+/** CSS px from the top for the hint: the desk is scaled by min(w/390, h/844) and can be lifted by up to 40 desk px.
+ *  The carved 「早」 ends at desk y = 626 and the loop's top edge is at 695: the hint goes in the gap between them. */
+function hintTopFor(): number {
+  const k = Math.min(window.innerWidth / 390, window.innerHeight / 844)
+  // on a desktop (the desk as a column) the desk is not lifted
+  const lift = window.innerWidth / k > 520 ? 8 : 40
+  return Math.round(650 * k - lift)
+}
+
 export default function App() {
   const host = useRef<HTMLDivElement>(null)
   const api = useRef<GameApi | null>(null)
   const [touched, setTouched] = useState(false)
+  // the hint sits above the frog and the pencilled loop round it, not on top of them (the default place, 80 px from
+  // the bottom, is where the frog starts)
+  const [hintTop, setHintTop] = useState(hintTopFor)
+  useEffect(() => {
+    const on = () => setHintTop(hintTopFor())
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
   const [card, setCard] = useState('')
   const [line, setLine] = useState<Line | null>(null)
   const [tag, setTag] = useState<Line | null>(null)
@@ -304,7 +321,7 @@ export default function App() {
         </div>
       )}
       {tag && !OG && <Tag key={tag.id} text={tag.text} ms={tag.ms} className={line ? 'top-[108px]' : 'top-[64px]'} paper="bg-[#FBF7EA] text-[#23324F] font-medium" />}
-      {(!SHOT || Q.has('hint')) && <Hint text={t('hint_hop')} hidden={touched} toy="hop" />}
+      {(!SHOT || Q.has('hint')) && <Hint text={t('hint_hop')} hidden={touched} toy="hop" top={hintTop} />}
       {OG && (
         <div className="pointer-events-none fixed left-[7%] top-1/2 flex w-[36%] -translate-y-1/2 flex-col justify-center gap-3 rounded-3xl bg-[#FBF7EA]/94 px-[3%] py-9 text-[#23324F] shadow-[0_10px_30px_rgba(40,30,20,.28)]">
           <div className="text-[68px] font-extrabold leading-none tracking-tight">{t('name_hop')}</div>

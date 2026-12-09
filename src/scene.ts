@@ -80,6 +80,7 @@ export function drawDesk(g: G, x0: number, x1: number, y1: number, column: boole
   penGroove(g, dx0, dx1, Math.min(y1, 844) - 30)
   carving(g, CARVING.x, CARVING.y, R)
   chalk(g, dx0, dx1, R)
+  windMark(g)
   pencil(g, PENCIL.x, PENCIL.y, -0.42)
   exerciseBook(g)
   pencilCase(g, R)
@@ -410,6 +411,75 @@ function chalk(g: G, x0: number, x1: number, R: () => number) {
     g.ellipse(184 + t * 30 + (R() - 0.5) * 6, LINE_Y + 2 + t * 9 + (R() - 0.5) * 4, 4 + R() * 6, 1.2 + R() * 1.5, 0.35, 0, Math.PI * 2)
     g.fill()
   }
+}
+
+/** where the frog is wound from, and the pencilled loop round it (desk px): the frog's start plus its anchor */
+export const WIND_MARK = { x: 195, y: 758, r: 63 }
+
+/**
+ * Somebody has pencilled a loop with an arrowhead round the spot where the frog is wound: clockwise, the only way the
+ * key turns. Soft graphite on varnish: gone over twice and not quite on the same line, lighter where the pencil
+ * skipped the grain, a smudge where a sleeve crossed it. It has its own random numbers so the rest of the desk does
+ * not move.
+ */
+function windMark(g: G) {
+  const R = rng(4107)
+  const { x: cx, y: cy, r } = WIND_MARK
+  const A0 = (158 * Math.PI) / 180
+  const A1 = (378 * Math.PI) / 180
+  g.save()
+  g.lineCap = 'round'
+  g.lineJoin = 'round'
+  for (let pass = 0; pass < 2; pass++) {
+    const wob = R() * 6
+    const off = pass ? 1.6 : 0
+    const from = A0 + (pass ? 0.16 : 0)
+    const to = A1 - (pass ? 0.1 : 0)
+    g.strokeStyle = `rgba(58,56,62,${pass ? 0.3 : 0.5})`
+    g.lineWidth = pass ? 0.9 : 1.25
+    let pen = false
+    g.beginPath()
+    for (let i = 0; i <= 80; i++) {
+      const a = from + ((to - from) * i) / 80
+      // a hand-drawn circle: a little egg-shaped, with a slow wobble
+      const rr = r + off + Math.sin(a * 2 + wob) * 1.6 + Math.sin(a * 5.3 + wob * 2) * 0.7 + (R() - 0.5) * 0.5
+      const px = cx + Math.cos(a) * rr * 1.03
+      const py = cy + Math.sin(a) * rr * 0.97
+      // the pencil skips where it crosses a deep grain line
+      const skip = DEEP.some((d) => Math.abs(px - d) < 1.4) || R() < 0.03
+      if (skip) {
+        pen = false
+        continue
+      }
+      if (pen) g.lineTo(px, py)
+      else g.moveTo(px, py)
+      pen = true
+    }
+    g.stroke()
+  }
+  // the arrowhead at the clockwise end: two quick strokes, the second overshooting
+  const tipA = A1
+  const tx = cx + Math.cos(tipA) * r * 1.03
+  const ty = cy + Math.sin(tipA) * r * 0.97
+  const dir = tipA + Math.PI / 2
+  g.strokeStyle = 'rgba(58,56,62,0.55)'
+  g.lineWidth = 1.3
+  for (const [da, len] of [[2.55, 11], [-2.5, 13]] as const) {
+    g.beginPath()
+    g.moveTo(tx + Math.cos(dir) * 2, ty + Math.sin(dir) * 2)
+    g.lineTo(tx + Math.cos(dir + da) * len, ty + Math.sin(dir + da) * len)
+    g.stroke()
+  }
+  // graphite dragged by a sleeve across the top of the loop
+  const sm = g.createLinearGradient(cx - 30, 0, cx + 34, 0)
+  sm.addColorStop(0, 'rgba(58,56,62,0)')
+  sm.addColorStop(0.4, 'rgba(58,56,62,0.10)')
+  sm.addColorStop(1, 'rgba(58,56,62,0)')
+  g.fillStyle = sm
+  g.beginPath()
+  g.ellipse(cx + 2, cy - r * 0.97 + 1, 32, 3.2, 0.08, 0, Math.PI * 2)
+  g.fill()
+  g.restore()
 }
 
 function pencil(g: G, x: number, y: number, a: number) {
